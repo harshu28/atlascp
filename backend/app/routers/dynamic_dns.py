@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from app.database import get_db
 from app.core.deps import get_current_user
 from app.models.user import User
-from app.services.powerdns import PowerDNSClient
+import httpx
 from app.config import settings
 
 router = APIRouter(prefix="/ddns", tags=["Dynamic DNS"])
@@ -45,12 +45,16 @@ async def update_ddns(hostname: str = Query(...), token: str = Query(...), ip: s
     try: ipaddress.ip_address(ip)
     except ValueError: raise HTTPException(400, "Invalid IP")
 
-    pdns = PowerDNSClient(settings.pdns_api_url, settings.pdns_api_key)
     domain_parts = hostname.split(".")
     zone = ".".join(domain_parts[-2:]) + "."
     name = hostname + "."
+    base = f"{settings.pdns_api_url}/api/v1/servers/{settings.pdns_server}"
+    hdrs = {"X-API-Key": settings.pdns_api_key, "Content-Type": "application/json"}
+    rrset = {"name": name, "type": "A", "ttl": 60,
+             "changetype": "REPLACE", "records": [{"content": ip, "disabled": False}]}
     try:
-        pdns.create_record(zone.rstrip("."), name, "A", ip, 60)
+        r = httpx.patch(f"{base}/zones/{zone}", json={"rrsets": [rrset]}, headers=hdrs, timeout=10)
+        r.raise_for_status()
     except Exception as e:
         raise HTTPException(500, f"DNS update failed: {e}")
 
