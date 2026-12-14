@@ -16,12 +16,18 @@ from app.core.deps import get_current_user
 router = APIRouter(prefix="/server", tags=["Server"])
 
 MANAGED_SERVICES = [
-    "nginx", "mysql", "mariadb", "postgresql",
+    "nginx", "mysql",
     "php8.1-fpm", "php8.2-fpm", "php8.3-fpm",
     "postfix", "dovecot", "proftpd",
-    "bind9", "pdns", "redis",
+    "pdns", "redis-server",
     "atlascp",
 ]
+
+
+def _svc_exists(name: str) -> bool:
+    """Return True if the systemd unit file is installed (even if stopped)."""
+    r = subprocess.run(["systemctl", "cat", name], capture_output=True)
+    return r.returncode == 0
 
 
 def _require_admin(user: User):
@@ -114,7 +120,8 @@ async def list_services(user: User = Depends(get_current_user)):
     _require_admin(user)
     results = []
     for svc in MANAGED_SERVICES:
-        results.append(_service_status(svc))
+        if _svc_exists(svc):
+            results.append(_service_status(svc))
     return results
 
 
