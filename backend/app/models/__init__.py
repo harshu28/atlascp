@@ -1,3 +1,4 @@
+from app.database import Base  # re-export so "from app.models import Base" works
 from app.models.user import User
 from app.models.package import Package
 from app.models.domain import Domain, SubDomain
