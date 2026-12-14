@@ -39,3 +39,19 @@ async def require_reseller_or_admin(current_user: User = Depends(get_current_use
     if current_user.role not in (UserRole.admin, UserRole.reseller):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Reseller or admin access required")
     return current_user
+
+
+async def get_current_user_ws(token: str) -> User | None:
+    """WebSocket auth — returns None instead of raising on failure."""
+    from app.database import AsyncSessionLocal
+    from app.core.security import decode_token
+    payload = decode_token(token)
+    if not payload or payload.get("type") != "access":
+        return None
+    user_id = payload.get("sub")
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(select(User).where(User.id == int(user_id)))
+        user = result.scalar_one_or_none()
+    if not user or not user.is_active or user.is_suspended:
+        return None
+    return user
