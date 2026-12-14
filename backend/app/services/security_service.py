@@ -45,15 +45,21 @@ def _save_blocked_ips(ips: list[str]):
 
 
 def get_fail2ban_status() -> dict:
-    result = subprocess.run(["fail2ban-client", "status"], capture_output=True, text=True)
-    if result.returncode != 0:
-        return {"available": False, "jails": []}
-    jails = []
-    for line in result.stdout.splitlines():
-        if "Jail list:" in line:
-            jail_list = line.split(":", 1)[1].strip()
-            jails = [j.strip() for j in jail_list.split(",") if j.strip()]
-    return {"available": True, "jails": jails, "raw": result.stdout}
+    import shutil
+    if not shutil.which("fail2ban-client"):
+        return {"available": False, "jails": [], "message": "fail2ban not installed"}
+    try:
+        result = subprocess.run(["fail2ban-client", "status"], capture_output=True, text=True, timeout=5)
+        if result.returncode != 0:
+            return {"available": False, "jails": [], "message": result.stderr}
+        jails = []
+        for line in result.stdout.splitlines():
+            if "Jail list:" in line:
+                jail_list = line.split(":", 1)[1].strip()
+                jails = [j.strip() for j in jail_list.split(",") if j.strip()]
+        return {"available": True, "jails": jails, "raw": result.stdout}
+    except Exception as e:
+        return {"available": False, "jails": [], "message": str(e)}
 
 
 def get_jail_status(jail: str) -> dict:

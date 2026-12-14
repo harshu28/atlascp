@@ -29,11 +29,11 @@ def create_web_root(domain: str, username: str) -> str:
         owner = f"{username}:{username}"
     except KeyError:
         owner = "www-data:www-data"
-    _run(["chown", "-R", owner, os.path.join(settings.web_root, domain)], check=False)
     index = os.path.join(path, "index.html")
     if not os.path.exists(index):
         with open(index, "w") as f:
             f.write(f"<h1>Welcome to {domain}</h1><p>Hosted on AtlasCP</p>")
+    _run(["chown", "-R", owner, os.path.join(settings.web_root, domain)], check=False)
     return path
 
 

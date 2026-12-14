@@ -153,6 +153,17 @@ def add_error_pages(domain: str, error_map: dict[int, str]):
     reload_nginx()
 
 
+def _nginx_bin():
+    for p in ("/usr/sbin/nginx", "/usr/bin/nginx", "nginx"):
+        import shutil
+        if shutil.which(p) or p.startswith("/"):
+            return p
+    return "nginx"
+
+
 def reload_nginx():
-    subprocess.run(["nginx", "-t"], check=True, capture_output=True)
+    nginx = _nginx_bin()
+    r = subprocess.run([nginx, "-t"], capture_output=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"nginx -t failed: {r.stderr.decode()}")
     subprocess.run(["systemctl", "reload", "nginx"], check=True, capture_output=True)
