@@ -72,6 +72,7 @@ from app.routers import (
     ruby_apps, resource_limits, server_tuning, ssh_advanced,
     openlitespeed, cache_manager,
 )
+from app.routers import server as server_router
 
 _routers = [
     auth, domains, dns, email_routes, databases, ssl, ftp, cron,
@@ -86,6 +87,7 @@ _routers = [
     optimize, dnssec, wildcard_ssl, dynamic_dns, caldav,
     ruby_apps, resource_limits, server_tuning, ssh_advanced,
     openlitespeed, cache_manager,
+    server_router,
 ]
 
 for _r in _routers:

@@ -1,83 +1,139 @@
 import subprocess
 import os
 from app.config import settings
-from app.core.security import get_password_hash
+
+POSTMAP = "/usr/sbin/postmap"
+POSTFIX = "/usr/sbin/postfix"
+DOVEADM = "/usr/bin/doveadm"
+
+
+def _run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
 def _reload_postfix():
-    subprocess.run(["postfix", "reload"], capture_output=True)
+    _run([POSTFIX, "reload"])
 
 
 def _reload_dovecot():
-    subprocess.run(["systemctl", "reload", "dovecot"], capture_output=True)
+    _run(["systemctl", "reload", "dovecot"])
+
+
+def _ensure_file(path: str):
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "a").close()
+
+
+def get_dovecot_hash(password: str) -> str:
+    """Hash password using doveadm — password piped via stdin, never in args."""
+    result = _run(
+        [DOVEADM, "pw", "-s", "SHA512-CRYPT"],
+        input=f"{password}\n{password}\n",
+    )
+    if result.returncode == 0:
+        h = result.stdout.strip()
+        # strip the {SHA512-CRYPT} prefix if present
+        if h.startswith("{SHA512-CRYPT}"):
+            h = h[len("{SHA512-CRYPT}"):]
+        return h
+    # fallback: use Python's crypt
+    import crypt
+    return crypt.crypt(password, crypt.mksalt(crypt.METHOD_SHA512))
 
 
 def add_mail_domain(domain: str):
-    with open(settings.mail_vdomains_file, "a") as f:
-        f.write(f"{domain}\n")
-    subprocess.run(["postmap", settings.mail_vdomains_file], capture_output=True)
+    _ensure_file(settings.mail_vdomains_file)
+    with open(settings.mail_vdomains_file, "r") as f:
+        lines = f.read().splitlines()
+    if domain not in lines:
+        with open(settings.mail_vdomains_file, "a") as f:
+            f.write(f"{domain}\n")
+    _run([POSTMAP, settings.mail_vdomains_file])
     _reload_postfix()
 
 
 def remove_mail_domain(domain: str):
-    _filter_file(settings.mail_vdomains_file, lambda line: line.strip() != domain)
-    subprocess.run(["postmap", settings.mail_vdomains_file], capture_output=True)
+    if not os.path.exists(settings.mail_vdomains_file):
+        return
+    with open(settings.mail_vdomains_file) as f:
+        lines = f.readlines()
+    with open(settings.mail_vdomains_file, "w") as f:
+        f.writelines(l for l in lines if l.strip() != domain)
+    _run([POSTMAP, settings.mail_vdomains_file])
     _reload_postfix()
 
 
 def add_mailbox(email: str, password: str, quota_mb: int = 500):
     domain = email.split("@")[1]
-    maildir = f"/var/mail/vhosts/{domain}/{email.split('@')[0]}/"
+    local = email.split("@")[0]
+    maildir = f"/var/mail/vhosts/{domain}/{local}/"
     os.makedirs(maildir, exist_ok=True)
-    subprocess.run(["chown", "-R", "vmail:vmail", f"/var/mail/vhosts/{domain}"])
 
+    # chown only if vmail exists
+    _run(["chown", "-R", "vmail:vmail", f"/var/mail/vhosts/{domain}"])
+
+    _ensure_file(settings.mail_vmailboxes_file)
+    # remove existing entry for this email first
+    _filter_file(settings.mail_vmailboxes_file, lambda l: not l.startswith(email + "\t"))
     with open(settings.mail_vmailboxes_file, "a") as f:
         f.write(f"{email}\t{maildir}\n")
-    subprocess.run(["postmap", settings.mail_vmailboxes_file], capture_output=True)
+    _run([POSTMAP, settings.mail_vmailboxes_file])
 
+    _ensure_file(settings.dovecot_passwd_file)
+    hashed = get_dovecot_hash(password)
+    # remove existing entry
+    _filter_file(settings.dovecot_passwd_file, lambda l: not l.startswith(email + ":"))
     with open(settings.dovecot_passwd_file, "a") as f:
-        f.write(f"{email}:{{{get_dovecot_hash(password)}}}::::::userdb_quota_rule=*:storage={quota_mb}M\n")
+        f.write(f"{email}:{{SHA512-CRYPT}}{hashed}::::::userdb_quota_rule=*:storage={quota_mb}M\n")
+
+    add_mail_domain(domain)
     _reload_postfix()
     _reload_dovecot()
 
 
 def remove_mailbox(email: str):
-    _filter_file(settings.mail_vmailboxes_file, lambda line: not line.startswith(email + "\t"))
-    subprocess.run(["postmap", settings.mail_vmailboxes_file], capture_output=True)
-    _filter_file(settings.dovecot_passwd_file, lambda line: not line.startswith(email + ":"))
+    _filter_file(settings.mail_vmailboxes_file, lambda l: not l.startswith(email + "\t"))
+    if os.path.exists(settings.mail_vmailboxes_file):
+        _run([POSTMAP, settings.mail_vmailboxes_file])
+    _filter_file(settings.dovecot_passwd_file, lambda l: not l.startswith(email + ":"))
     _reload_postfix()
+    _reload_dovecot()
+
+
+def change_mailbox_password(email: str, new_password: str):
+    if not os.path.exists(settings.dovecot_passwd_file):
+        return
+    hashed = get_dovecot_hash(new_password)
+    _filter_file(settings.dovecot_passwd_file, lambda l: not l.startswith(email + ":"))
+    with open(settings.dovecot_passwd_file, "a") as f:
+        f.write(f"{email}:{{SHA512-CRYPT}}{hashed}\n")
     _reload_dovecot()
 
 
 def add_forwarder(source: str, destination: str):
     virtual_aliases = "/etc/postfix/virtual_aliases"
+    _ensure_file(virtual_aliases)
+    _filter_file(virtual_aliases, lambda l: not l.startswith(source + "\t"))
     with open(virtual_aliases, "a") as f:
         f.write(f"{source}\t{destination}\n")
-    subprocess.run(["postmap", virtual_aliases], capture_output=True)
+    _run([POSTMAP, virtual_aliases])
     _reload_postfix()
 
 
 def remove_forwarder(source: str):
     virtual_aliases = "/etc/postfix/virtual_aliases"
-    _filter_file(virtual_aliases, lambda line: not line.startswith(source + "\t"))
-    subprocess.run(["postmap", virtual_aliases], capture_output=True)
+    if not os.path.exists(virtual_aliases):
+        return
+    _filter_file(virtual_aliases, lambda l: not l.startswith(source + "\t"))
+    _run([POSTMAP, virtual_aliases])
     _reload_postfix()
-
-
-def get_dovecot_hash(password: str) -> str:
-    result = subprocess.run(
-        ["doveadm", "pw", "-s", "SHA512-CRYPT", "-p", password],
-        capture_output=True, text=True
-    )
-    if result.returncode == 0:
-        return result.stdout.strip().replace("{SHA512-CRYPT}", "")
-    return password
 
 
 def _filter_file(path: str, keep_line):
     if not os.path.exists(path):
         return
-    with open(path, "r") as f:
+    with open(path) as f:
         lines = f.readlines()
     with open(path, "w") as f:
-        f.writelines(line for line in lines if keep_line(line))
+        f.writelines(l for l in lines if keep_line(l))
