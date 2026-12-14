@@ -11,7 +11,7 @@ from app.core.deps import get_current_user
 from app.core.security import get_password_hash
 from app.services import mysql_service
 
-router = APIRouter()
+router = APIRouter(prefix="/databases", tags=["Databases"])
 
 
 class DatabaseCreate(BaseModel):

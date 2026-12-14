@@ -91,8 +91,13 @@ _routers = [
 for _r in _routers:
     app.include_router(_r.router, prefix="/api")
 
-@app.get("/api/health")
+@app.get("/api/health", tags=["System"])
 async def health():
+    return {"status": "ok", "version": "1.0.0"}
+
+
+@app.get("/health", tags=["System"])
+async def health_root():
     return {"status": "ok", "version": "1.0.0"}
 
 @app.on_event("startup")

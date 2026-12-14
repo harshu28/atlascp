@@ -8,7 +8,7 @@ from app.models.user import User
 from app.models.package import Package
 from app.core.deps import get_current_user, require_admin
 
-router = APIRouter()
+router = APIRouter(prefix="/packages", tags=["Packages"])
 
 
 class PackageCreate(BaseModel):

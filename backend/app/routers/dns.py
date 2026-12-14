@@ -10,7 +10,7 @@ from app.models.dns_record import DNSRecord, DNSRecordType
 from app.core.deps import get_current_user
 from app.services import powerdns
 
-router = APIRouter()
+router = APIRouter(prefix="/dns", tags=["DNS"])
 
 
 class RecordCreate(BaseModel):

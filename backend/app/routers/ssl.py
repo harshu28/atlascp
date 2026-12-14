@@ -9,7 +9,7 @@ from app.models.ssl_certificate import SSLCertificate, SSLProvider
 from app.core.deps import get_current_user
 from app.services import certbot, nginx
 
-router = APIRouter()
+router = APIRouter(prefix="/ssl", tags=["SSL"])
 
 
 @router.post("/{domain_id}/issue")

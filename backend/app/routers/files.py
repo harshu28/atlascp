@@ -9,7 +9,7 @@ from app.models.user import User
 from app.core.deps import get_current_user
 from app.config import settings
 
-router = APIRouter()
+router = APIRouter(prefix="/files", tags=["Files"])
 
 
 def _safe_path(user: User, path: str) -> str:

@@ -8,7 +8,7 @@ from app.models.user import User, UserRole
 from app.core.deps import get_current_user, require_admin, require_reseller_or_admin
 from app.core.security import get_password_hash
 
-router = APIRouter()
+router = APIRouter(prefix="/accounts", tags=["Accounts"])
 
 
 class AccountCreate(BaseModel):

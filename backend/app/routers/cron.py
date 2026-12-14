@@ -9,7 +9,7 @@ from app.models.cron_job import CronJob
 from app.core.deps import get_current_user
 from app.services import cron_service
 
-router = APIRouter()
+router = APIRouter(prefix="/cron", tags=["Cron"])
 
 
 class CronCreate(BaseModel):

@@ -13,7 +13,7 @@ from app.core.deps import get_current_user
 from app.services import nginx, system, powerdns, certbot
 from app.config import settings
 
-router = APIRouter()
+router = APIRouter(prefix="/domains", tags=["Domains"])
 
 
 class DomainCreate(BaseModel):
