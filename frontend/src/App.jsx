@@ -19,6 +19,7 @@ import MonitoringPage from './pages/MonitoringPage'
 import ServerPage from './pages/ServerPage'
 import SSHKeysPage from './pages/SSHKeysPage'
 import ResellersPage from './pages/ResellersPage'
+import Apps from './pages/Apps'
 
 function PrivateRoute({ children }) {
   const token = useAuthStore(s => s.accessToken)
@@ -56,6 +57,9 @@ export default function App() {
         <Route path="monitoring" element={<MonitoringPage />} />
         <Route path="ssh-keys" element={<SSHKeysPage />} />
         <Route path="backups" element={<BackupsPageFallback />} />
+
+        {/* WHM — admin only */}
+        <Route path="apps" element={<Apps />} />
 
         {/* WHM — admin only */}
         <Route path="server" element={<ServerPage />} />

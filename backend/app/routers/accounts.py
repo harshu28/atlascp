@@ -6,7 +6,7 @@ from pydantic import BaseModel, EmailStr
 from app.database import get_db
 from app.models.user import User, UserRole
 from app.core.deps import get_current_user, require_admin, require_reseller_or_admin
-from app.core.security import get_password_hash
+from app.core.security import get_password_hash, create_access_token
 
 router = APIRouter(prefix="/accounts", tags=["Accounts"])
 
@@ -82,6 +82,22 @@ async def unsuspend_account(user_id: int, db: AsyncSession = Depends(get_db), ad
     user.is_suspended = False
     await db.commit()
     return {"message": "Account unsuspended"}
+
+
+@router.post("/{user_id}/login-as")
+async def login_as_user(user_id: int, db: AsyncSession = Depends(get_db), admin: User = Depends(require_reseller_or_admin)):
+    """Generate a short-lived token to log in as another user (impersonation)."""
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    # Admins can impersonate anyone; resellers can only impersonate their own sub-accounts
+    if admin.role.value == "reseller" and user.reseller_id != admin.id:
+        raise HTTPException(status_code=403, detail="Not your account")
+    if user.id == admin.id:
+        raise HTTPException(status_code=400, detail="Cannot impersonate yourself")
+    token = create_access_token({"sub": str(user.id), "role": user.role.value})
+    return {"access_token": token, "username": user.username, "role": user.role.value}
 
 
 @router.delete("/{user_id}")

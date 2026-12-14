@@ -92,3 +92,33 @@ async def delete_forwarder(fwd_id: int, db: AsyncSession = Depends(get_db), user
     await db.delete(fwd)
     await db.commit()
     return {"message": "Forwarder deleted"}
+
+
+class TestEmailRequest(BaseModel):
+    to_email: EmailStr
+    from_account: str  # e.g. "admin@test.example.com"
+
+
+@router.post("/test-send")
+async def send_test_email(body: TestEmailRequest, user: User = Depends(get_current_user)):
+    """Send a test email via local Postfix to verify mail delivery."""
+    import subprocess, shlex
+    msg = f"""From: AtlasCP <{body.from_account}>
+To: {body.to_email}
+Subject: AtlasCP Test Email
+
+This is a test email sent from AtlasCP to verify that your mail server is working correctly.
+
+Sent from: {body.from_account}
+Panel: AtlasCP v1.0.0
+"""
+    try:
+        result = subprocess.run(
+            ["/usr/sbin/sendmail", "-f", body.from_account, body.to_email],
+            input=msg, capture_output=True, text=True, timeout=10,
+        )
+        if result.returncode == 0:
+            return {"message": f"Test email sent to {body.to_email}"}
+        return {"message": f"sendmail exited {result.returncode}", "stderr": result.stderr[:200]}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

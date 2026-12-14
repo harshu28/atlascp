@@ -2,7 +2,7 @@ import { NavLink } from 'react-router-dom'
 import {
   LayoutDashboard, Globe, Mail, Database, FolderOpen,
   Server, Shield, Terminal, Clock, Users, Package, Settings,
-  Lock, Activity, Key, HardDrive, ServerCog, UserCog
+  Lock, Activity, Key, HardDrive, ServerCog, UserCog, AppWindow
 } from 'lucide-react'
 import clsx from 'clsx'
 import { useAuthStore } from '../store/authStore'
@@ -18,6 +18,7 @@ const userNavItems = [
   { to: '/ssl',         label: 'SSL',          icon: Shield },
   { to: '/ftp',         label: 'FTP',          icon: Terminal },
   { to: '/cron',        label: 'Cron Jobs',    icon: Clock },
+  { to: '/apps',        label: 'App Installer',icon: AppWindow },
   { section: 'Account' },
   { to: '/accounts',    label: 'Accounts',     icon: Users },
   { to: '/packages',    label: 'Packages',     icon: Package },
