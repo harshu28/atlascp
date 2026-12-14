@@ -1,0 +1,19 @@
+[Unit]
+Description=AtlasCP Hosting Control Panel
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=exec
+User=root
+WorkingDirectory=/opt/atlascp/backend
+Environment=PATH=/opt/atlascp/venv/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/atlascp/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 4
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=atlascp
+
+[Install]
+WantedBy=multi-user.target

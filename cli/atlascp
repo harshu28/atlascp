@@ -1,0 +1,793 @@
+#!/usr/bin/env python3
+"""
+atlascp — AtlasCP server CLI
+Manage the entire hosting panel from the command line.
+Install: cp atlascp /usr/local/bin/atlascp && chmod +x /usr/local/bin/atlascp
+
+Usage: atlascp <command> [options]
+
+Commands:
+  domain     add|remove|list|info|suspend|unsuspend
+  ssl        issue|renew|revoke|status|wildcard
+  dns        add|remove|list-records|add-record|delete-record
+  db         create|delete|list|user-create|user-delete|grant
+  email      create|delete|list|quota|forward
+  account    create|delete|list|suspend|unsuspend|password|info|limits
+  backup     create|restore|list|schedule
+  service    start|stop|restart|status|enable|disable
+  ssh        config|sftp-only|restrict|full-access|disable|keys
+  resource   set|get|reset
+  tune       apply-all|network|disk|nginx|benchmark
+  cache      enable|disable|flush|status
+  waf        enable|disable|status|rules
+  log        tail|show|errors
+  cron       list|add|delete
+  ftp        create|delete|list
+  php        list-versions|set-version|set-ini|install-ext
+  wordpress  list|update|update-plugins|info
+  app        install|list|delete
+  system     info|top|disk|memory|services|reboot
+  queue      list|flush|delete|retry
+  cert       list|details
+"""
+
+import sys
+import os
+import json
+import subprocess
+import argparse
+import textwrap
+import time
+
+# Allow running without the full Django/FastAPI stack by calling services directly
+sys.path.insert(0, "/opt/atlascp/backend")
+
+CONF_FILE = "/etc/atlascp/cli.conf"
+API_BASE = "http://127.0.0.1:8000/api/v1"
+VERSION = "1.0.0"
+
+BOLD = "\033[1m"
+RED = "\033[91m"
+GREEN = "\033[92m"
+YELLOW = "\033[93m"
+CYAN = "\033[96m"
+RESET = "\033[0m"
+
+
+def _run(cmd, capture=True):
+    r = subprocess.run(cmd, shell=True, capture_output=capture, text=True)
+    return r.returncode == 0, r.stdout.strip(), r.stderr.strip()
+
+
+def _ok(msg):
+    print(f"{GREEN}✓{RESET} {msg}")
+
+
+def _err(msg):
+    print(f"{RED}✗{RESET} {msg}", file=sys.stderr)
+
+
+def _info(msg):
+    print(f"{CYAN}→{RESET} {msg}")
+
+
+def _warn(msg):
+    print(f"{YELLOW}⚠{RESET} {msg}")
+
+
+def _require_root():
+    if os.geteuid() != 0:
+        _err("This command requires root. Run with sudo.")
+        sys.exit(1)
+
+
+def _table(headers, rows):
+    if not rows:
+        print("  (no results)")
+        return
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(str(cell)))
+    fmt = "  " + "  ".join(f"{{:<{w}}}" for w in widths)
+    print(fmt.format(*headers))
+    print("  " + "  ".join("-" * w for w in widths))
+    for row in rows:
+        print(fmt.format(*[str(c) for c in row]))
+
+
+def _api(method, path, data=None):
+    """Call the AtlasCP REST API."""
+    token = _get_token()
+    headers = f"-H 'Authorization: Bearer {token}' -H 'Content-Type: application/json'"
+    url = f"{API_BASE}{path}"
+    if method == "GET":
+        ok, out, err = _run(f"curl -sf {headers} '{url}'")
+    elif method == "POST":
+        payload = json.dumps(data or {})
+        ok, out, err = _run(f"curl -sf -X POST {headers} -d '{payload}' '{url}'")
+    elif method == "DELETE":
+        ok, out, err = _run(f"curl -sf -X DELETE {headers} '{url}'")
+    elif method == "PUT":
+        payload = json.dumps(data or {})
+        ok, out, err = _run(f"curl -sf -X PUT {headers} -d '{payload}' '{url}'")
+    else:
+        return None
+    if not ok:
+        return None
+    try:
+        return json.loads(out)
+    except Exception:
+        return out
+
+
+def _get_token():
+    if os.path.exists(CONF_FILE):
+        with open(CONF_FILE) as f:
+            conf = json.load(f)
+        return conf.get("token", "")
+    return os.environ.get("ATLASCP_TOKEN", "")
+
+
+def cmd_domain(args):
+    sub = args.action
+    if sub == "list":
+        ok, out, _ = _run("ls /etc/nginx/sites-available/ | grep -v default")
+        for domain in out.splitlines():
+            if domain: print(f"  {domain}")
+    elif sub == "add":
+        if not args.name: _err("Usage: atlascp domain add <name> [--owner user]"); return
+        _require_root()
+        name = args.name
+        owner = getattr(args, "owner", "www-data")
+        webroot = f"/home/{owner}/public_html/{name}"
+        os.makedirs(webroot, exist_ok=True)
+        _run(f"chown -R {owner}:{owner} {webroot}")
+        conf = f"""server {{
+    listen 80;
+    server_name {name} www.{name};
+    root {webroot};
+    index index.php index.html;
+    include /etc/nginx/snippets/atlascp-security.conf;
+    location / {{ try_files $uri $uri/ /index.php?$args; }}
+    location ~ \\.php$ {{
+        fastcgi_pass unix:/run/php/php8.2-fpm-{owner}.sock;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+    }}
+}}"""
+        with open(f"/etc/nginx/sites-available/{name}", "w") as f:
+            f.write(conf)
+        _run(f"ln -sf /etc/nginx/sites-available/{name} /etc/nginx/sites-enabled/{name}")
+        ok, _, err = _run("nginx -t 2>&1")
+        if ok:
+            _run("nginx -s reload")
+            _ok(f"Domain {name} created → {webroot}")
+            _info("Run: atlascp ssl issue " + name + " to get SSL")
+        else:
+            _err(f"Nginx config error: {err}")
+    elif sub == "remove":
+        if not args.name: _err("Usage: atlascp domain remove <name>"); return
+        _require_root()
+        name = args.name
+        for path in [f"/etc/nginx/sites-enabled/{name}", f"/etc/nginx/sites-available/{name}"]:
+            if os.path.exists(path): os.remove(path)
+        _run("nginx -s reload 2>/dev/null || true")
+        _ok(f"Domain {name} removed")
+    elif sub == "info":
+        if not args.name: _err("Usage: atlascp domain info <name>"); return
+        name = args.name
+        conf = f"/etc/nginx/sites-available/{name}"
+        if os.path.exists(conf):
+            with open(conf) as f: print(f.read())
+        else:
+            _err(f"Domain {name} not found")
+    elif sub == "suspend":
+        if not args.name: _err("Usage: atlascp domain suspend <name>"); return
+        _require_root()
+        enabled = f"/etc/nginx/sites-enabled/{args.name}"
+        if os.path.exists(enabled): os.remove(enabled)
+        _run("nginx -s reload")
+        _ok(f"Domain {args.name} suspended")
+    elif sub == "unsuspend":
+        if not args.name: _err("Usage: atlascp domain unsuspend <name>"); return
+        _require_root()
+        src = f"/etc/nginx/sites-available/{args.name}"
+        dst = f"/etc/nginx/sites-enabled/{args.name}"
+        if os.path.exists(src) and not os.path.exists(dst):
+            os.symlink(src, dst)
+        _run("nginx -s reload")
+        _ok(f"Domain {args.name} unsuspended")
+    else:
+        _err(f"Unknown domain action: {sub}")
+
+
+def cmd_ssl(args):
+    sub = args.action
+    _require_root()
+    if sub == "issue":
+        if not args.name: _err("Usage: atlascp ssl issue <domain> [--email addr]"); return
+        email = getattr(args, "email", "") or "admin@" + args.name
+        _info(f"Issuing SSL for {args.name}…")
+        ok, out, err = _run(f"certbot --nginx -d {args.name} -d www.{args.name} "
+                            f"--non-interactive --agree-tos -m {email} 2>&1")
+        if ok: _ok(f"SSL issued for {args.name}")
+        else: _err(out + err)
+    elif sub == "wildcard":
+        if not args.name: _err("Usage: atlascp ssl wildcard <domain>"); return
+        email = getattr(args, "email", "") or "admin@" + args.name
+        _info(f"Issuing wildcard SSL for *.{args.name} (DNS-01 challenge)…")
+        ok, out, err = _run(f"certbot certonly --dns-rfc2136 "
+                            f"--dns-rfc2136-credentials /etc/letsencrypt/rfc2136.ini "
+                            f"-d {args.name} -d '*.{args.name}' "
+                            f"--non-interactive --agree-tos -m {email} 2>&1")
+        if ok: _ok(f"Wildcard SSL issued for *.{args.name}")
+        else: _err(out + err)
+    elif sub == "renew":
+        ok, out, err = _run("certbot renew --quiet 2>&1")
+        if ok: _ok("All certificates renewed")
+        else: print(out + err)
+    elif sub == "list" or sub == "status":
+        ok, out, _ = _run("certbot certificates 2>/dev/null")
+        print(out)
+    elif sub == "revoke":
+        if not args.name: _err("Usage: atlascp ssl revoke <domain>"); return
+        ok, out, err = _run(f"certbot revoke --cert-name {args.name} --non-interactive 2>&1")
+        if ok: _ok(f"Certificate for {args.name} revoked")
+        else: _err(out + err)
+    else:
+        _err(f"Unknown ssl action: {sub}")
+
+
+def cmd_db(args):
+    sub = args.action
+    _require_root()
+    if sub == "create":
+        if not args.name: _err("Usage: atlascp db create <dbname> [--user u] [--password p]"); return
+        user = getattr(args, "user", args.name)
+        import secrets, string
+        pw = getattr(args, "password", None) or secrets.token_urlsafe(12)
+        ok, _, err = _run(f"mysql -e \"CREATE DATABASE IF NOT EXISTS \\`{args.name}\\`;\" 2>&1")
+        ok2, _, err2 = _run(f"mysql -e \"CREATE USER IF NOT EXISTS '{user}'@'localhost' IDENTIFIED BY '{pw}';\" 2>&1")
+        ok3, _, err3 = _run(f"mysql -e \"GRANT ALL ON \\`{args.name}\\`.* TO '{user}'@'localhost'; FLUSH PRIVILEGES;\" 2>&1")
+        if ok and ok2 and ok3:
+            _ok(f"DB: {args.name}  User: {user}  Pass: {pw}")
+        else:
+            _err((err + err2 + err3).strip())
+    elif sub == "delete":
+        if not args.name: _err("Usage: atlascp db delete <dbname>"); return
+        ok, _, err = _run(f"mysql -e \"DROP DATABASE IF EXISTS \\`{args.name}\\`;\" 2>&1")
+        if ok: _ok(f"Database {args.name} deleted")
+        else: _err(err)
+    elif sub == "list":
+        ok, out, _ = _run("mysql -Nse 'SHOW DATABASES;' 2>/dev/null | grep -Ev 'information_schema|performance_schema|mysql|sys'")
+        for db in out.splitlines(): print(f"  {db}")
+    else:
+        _err(f"Unknown db action: {sub}")
+
+
+def cmd_account(args):
+    sub = args.action
+    _require_root()
+    if sub == "create":
+        if not args.name: _err("Usage: atlascp account create <username> [--email e] [--package p]"); return
+        u = args.name
+        ok, _, err = _run(f"useradd -m -s /bin/bash -d /home/{u} {u} 2>&1")
+        if not ok and "already exists" not in err:
+            _err(err); return
+        os.makedirs(f"/home/{u}/public_html", exist_ok=True)
+        os.makedirs(f"/home/{u}/mail", exist_ok=True)
+        os.makedirs(f"/home/{u}/logs", exist_ok=True)
+        _run(f"chown -R {u}:{u} /home/{u}")
+        _ok(f"Account {u} created")
+    elif sub == "delete":
+        if not args.name: _err("Usage: atlascp account delete <username>"); return
+        confirm = input(f"Delete account {args.name} and all data? [yes/no]: ")
+        if confirm.lower() != "yes": print("Aborted."); return
+        _run(f"userdel -r {args.name} 2>/dev/null || true")
+        _ok(f"Account {args.name} deleted")
+    elif sub == "list":
+        ok, out, _ = _run("getent passwd | awk -F: '$3>=1000 && $3<65534{print $1,$3,$7}' | sort")
+        rows = [[line.split()[0], line.split()[1], line.split()[2] if len(line.split())>2 else ""] for line in out.splitlines()]
+        _table(["Username", "UID", "Shell"], rows)
+    elif sub == "suspend":
+        if not args.name: _err("Usage: atlascp account suspend <username>"); return
+        _run(f"usermod -L {args.name}")
+        for domain in _get_user_domains(args.name):
+            enabled = f"/etc/nginx/sites-enabled/{domain}"
+            if os.path.exists(enabled): os.remove(enabled)
+        _run("nginx -s reload 2>/dev/null || true")
+        _ok(f"Account {args.name} suspended")
+    elif sub == "unsuspend":
+        if not args.name: _err("Usage: atlascp account unsuspend <username>"); return
+        _run(f"usermod -U {args.name}")
+        for domain in _get_user_domains(args.name):
+            src = f"/etc/nginx/sites-available/{domain}"
+            dst = f"/etc/nginx/sites-enabled/{domain}"
+            if os.path.exists(src) and not os.path.exists(dst):
+                os.symlink(src, dst)
+        _run("nginx -s reload 2>/dev/null || true")
+        _ok(f"Account {args.name} unsuspended")
+    elif sub == "password":
+        if not args.name: _err("Usage: atlascp account password <username>"); return
+        import getpass
+        pw = getpass.getpass(f"New password for {args.name}: ")
+        _run(f"echo '{args.name}:{pw}' | chpasswd")
+        _ok(f"Password for {args.name} updated")
+    elif sub == "limits":
+        if not args.name: _err("Usage: atlascp account limits <username> [--cpu N] [--ram N] [--disk N]"); return
+        from app.services import resource_limits as rl
+        u = args.name
+        cpu = getattr(args, "cpu", 0) or 0
+        ram = getattr(args, "ram", 0) or 0
+        disk = getattr(args, "disk", 0) or 0
+        if cpu: rl.set_cpu_limit(u, int(cpu)); _ok(f"CPU limit {cpu}% set")
+        if ram: rl.set_memory_limit(u, int(ram)); _ok(f"RAM limit {ram}MB set")
+        if disk: rl.set_disk_quota(u, float(disk)); _ok(f"Disk quota {disk}GB set")
+    elif sub == "info":
+        if not args.name: _err("Usage: atlascp account info <username>"); return
+        u = args.name
+        ok1, uid, _ = _run(f"id {u} 2>/dev/null")
+        ok2, disk, _ = _run(f"du -sh /home/{u} 2>/dev/null | cut -f1")
+        ok3, procs, _ = _run(f"ps -u {u} --no-headers 2>/dev/null | wc -l")
+        domains = _get_user_domains(u)
+        print(f"\n  {BOLD}Account: {u}{RESET}")
+        print(f"  ID info: {uid}")
+        print(f"  Disk used: {disk}")
+        print(f"  Processes: {procs}")
+        print(f"  Domains: {', '.join(domains) if domains else 'none'}")
+    else:
+        _err(f"Unknown account action: {sub}")
+
+
+def _get_user_domains(username):
+    domains = []
+    for name in os.listdir("/etc/nginx/sites-available"):
+        path = f"/etc/nginx/sites-available/{name}"
+        try:
+            with open(path) as f:
+                if username in f.read():
+                    domains.append(name)
+        except Exception:
+            pass
+    return domains
+
+
+def cmd_service(args):
+    sub = args.action
+    _require_root()
+    services = {
+        "nginx": "nginx",
+        "mysql": "mysql",
+        "mariadb": "mariadb",
+        "php": args.name if args.name else "php8.2-fpm",
+        "postfix": "postfix",
+        "dovecot": "dovecot",
+        "ftp": "proftpd",
+        "redis": "redis-server",
+        "memcached": "memcached",
+        "pdns": "pdns",
+        "fail2ban": "fail2ban",
+        "clamav": "clamav-daemon",
+    }
+    svc = args.name or "all"
+    if svc == "all" and sub == "status":
+        rows = []
+        for name, unit in services.items():
+            ok, _, _ = _run(f"systemctl is-active {unit} 2>/dev/null")
+            status = f"{GREEN}active{RESET}" if ok else f"{RED}inactive{RESET}"
+            rows.append([name, unit, status])
+        _table(["Service", "Unit", "Status"], [[r[0], r[1], "active" if GREEN in r[2] else "inactive"] for r in rows])
+        return
+    unit = services.get(svc, svc)
+    ok, out, err = _run(f"systemctl {sub} {unit} 2>&1")
+    if ok: _ok(f"{sub} {unit}")
+    else: _err(f"{sub} {unit}: {err}")
+
+
+def cmd_backup(args):
+    sub = args.action
+    _require_root()
+    if sub == "create":
+        name = args.name or "all"
+        ts = time.strftime("%Y%m%d_%H%M%S")
+        backup_dir = f"/var/backups/atlascp/{ts}"
+        os.makedirs(backup_dir, exist_ok=True)
+        if name == "all" or not args.name:
+            _info("Backing up databases…")
+            _run(f"mysqldump --all-databases > {backup_dir}/all_databases.sql 2>/dev/null || true")
+            _info("Backing up /home…")
+            _run(f"tar -czf {backup_dir}/home.tar.gz /home/ 2>/dev/null || true")
+            _info("Backing up Nginx config…")
+            _run(f"tar -czf {backup_dir}/nginx.tar.gz /etc/nginx/ 2>/dev/null || true")
+        else:
+            _run(f"tar -czf {backup_dir}/{name}.tar.gz /home/{name} 2>/dev/null")
+            _run(f"mysqldump --databases $(mysql -Nse 'SHOW DATABASES' 2>/dev/null | grep {name}) > {backup_dir}/{name}.sql 2>/dev/null || true")
+        _ok(f"Backup created → {backup_dir}")
+    elif sub == "list":
+        ok, out, _ = _run("ls -lh /var/backups/atlascp/ 2>/dev/null | sort -r | head -20")
+        print(out if ok else "  No backups found")
+    else:
+        _err(f"Unknown backup action: {sub}")
+
+
+def cmd_ssh(args):
+    sub = args.action
+    _require_root()
+    if sub == "config":
+        if not args.name: _err("Usage: atlascp ssh config <username>"); return
+        from app.services.ssh_restrictions import get_user_ssh_config
+        cfg = get_user_ssh_config(args.name)
+        print(json.dumps(cfg, indent=2))
+    elif sub == "sftp-only":
+        if not args.name: _err("Usage: atlascp ssh sftp-only <username> [--chroot /path]"); return
+        from app.services.ssh_restrictions import set_sftp_only
+        chroot = getattr(args, "chroot", None)
+        result = set_sftp_only(args.name, chroot)
+        _ok(f"{args.name} restricted to SFTP-only (chroot: {result['chroot']})")
+    elif sub == "restrict":
+        if not args.name: _err("Usage: atlascp ssh restrict <username> [--commands ls,git,php]"); return
+        from app.services.ssh_restrictions import set_restricted_shell
+        cmds_str = getattr(args, "commands", None)
+        cmds = cmds_str.split(",") if cmds_str else None
+        result = set_restricted_shell(args.name, cmds)
+        _ok(f"{args.name} set to restricted shell. Allowed: {result['allowed_commands']}")
+    elif sub == "full-access":
+        if not args.name: _err("Usage: atlascp ssh full-access <username>"); return
+        from app.services.ssh_restrictions import set_shell_access_full
+        set_shell_access_full(args.name)
+        _ok(f"{args.name} SSH access restored to full")
+    elif sub == "disable":
+        if not args.name: _err("Usage: atlascp ssh disable <username>"); return
+        from app.services.ssh_restrictions import disable_ssh_entirely
+        disable_ssh_entirely(args.name)
+        _ok(f"SSH disabled for {args.name}")
+    elif sub == "keys":
+        if not args.name: _err("Usage: atlascp ssh keys <username>"); return
+        auth_keys = f"/home/{args.name}/.ssh/authorized_keys"
+        if os.path.exists(auth_keys):
+            with open(auth_keys) as f: print(f.read())
+        else:
+            print(f"  No SSH keys for {args.name}")
+    else:
+        _err(f"Unknown ssh action: {sub}")
+
+
+def cmd_resource(args):
+    sub = args.action
+    _require_root()
+    if sub == "set":
+        if not args.name: _err("Usage: atlascp resource set <username> [--cpu N] [--ram N] [--disk N] [--procs N]"); return
+        from app.services import resource_limits as rl
+        u = args.name
+        cpu = getattr(args, "cpu", 0) or 0
+        ram = getattr(args, "ram", 0) or 0
+        disk = getattr(args, "disk", 0) or 0
+        procs = getattr(args, "procs", 0) or 0
+        io_read = getattr(args, "io_read", 0) or 0
+        io_write = getattr(args, "io_write", 0) or 0
+        if cpu: rl.set_cpu_limit(u, int(cpu)); _ok(f"CPU: {cpu}%")
+        if ram: rl.set_memory_limit(u, int(ram)); _ok(f"RAM: {ram}MB")
+        if disk: rl.set_disk_quota(u, float(disk)); _ok(f"Disk: {disk}GB")
+        if procs: rl.set_process_limit(u, int(procs)); _ok(f"Procs: {procs}")
+        if io_read or io_write: rl.set_io_limit(u, int(io_read), int(io_write)); _ok(f"IO: {io_read}MB/s read, {io_write}MB/s write")
+    elif sub == "get":
+        if not args.name: _err("Usage: atlascp resource get <username>"); return
+        from app.services import resource_limits as rl
+        usage = rl.get_user_usage(args.name)
+        print(json.dumps(usage, indent=2))
+    elif sub == "reset":
+        if not args.name: _err("Usage: atlascp resource reset <username>"); return
+        from app.services import resource_limits as rl
+        rl.delete_user_cgroup(args.name)
+        _ok(f"All resource limits removed for {args.name}")
+    elif sub == "list":
+        from app.services import resource_limits as rl
+        limits = rl.get_all_limits()
+        if not limits: print("  No resource limits configured"); return
+        rows = [[u, str(l.get("cpu_percent",0))+"%", str(l.get("memory_mb",0))+"MB",
+                 str(l.get("disk_quota_gb",0))+"GB"] for u, l in limits.items()]
+        _table(["User", "CPU", "RAM", "Disk"], rows)
+    else:
+        _err(f"Unknown resource action: {sub}")
+
+
+def cmd_tune(args):
+    sub = args.action
+    _require_root()
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("server_tuning", "/opt/atlascp/backend/app/routers/server_tuning.py")
+    if sub == "network":
+        ok, out, err = _run("sysctl -p /etc/sysctl.d/99-atlascp.conf 2>&1 || "
+                            "python3 -c 'from app.routers.server_tuning import _apply_network; _apply_network()' 2>&1")
+        _info("Applying network tuning…")
+        _run("modprobe tcp_bbr 2>/dev/null || true")
+        network_conf = """/etc/sysctl.d/99-atlascp.conf"""
+        with open("/etc/sysctl.d/99-atlascp.conf", "w") as f:
+            f.write("net.ipv4.tcp_congestion_control = bbr\nnet.core.default_qdisc = fq\n"
+                    "net.core.rmem_max = 134217728\nnet.core.wmem_max = 134217728\n"
+                    "net.core.somaxconn = 65535\nvm.swappiness = 10\nfs.file-max = 2097152\n")
+        ok, out, _ = _run("sysctl -p /etc/sysctl.d/99-atlascp.conf 2>&1")
+        _ok("Network tuning applied (BBR, buffers, somaxconn)")
+    elif sub == "disk":
+        ok, out, err = _run("bash /usr/local/bin/atlascp-disk-tune.sh 2>&1")
+        _ok("Disk I/O tuning applied")
+    elif sub == "nginx":
+        ok, cores, _ = _run("nproc")
+        workers = int(cores) if ok and cores.isdigit() else 4
+        conf = f"worker_processes {workers};\nworker_rlimit_nofile 1048576;\nevents {{ worker_connections 65535; use epoll; multi_accept on; }}\n"
+        with open("/etc/nginx/conf.d/atlascp-performance.conf", "w") as f: f.write(conf)
+        ok, _, err = _run("nginx -t 2>&1")
+        if ok: _run("nginx -s reload"); _ok(f"Nginx tuned ({workers} workers)")
+        else: _err(err)
+    elif sub == "apply-all":
+        _info("Applying all performance tuning…")
+        _run("modprobe tcp_bbr 2>/dev/null || true")
+        with open("/etc/sysctl.d/99-atlascp.conf", "w") as f:
+            f.write("net.ipv4.tcp_congestion_control = bbr\nnet.core.default_qdisc = fq\n"
+                    "net.core.rmem_max = 134217728\nnet.core.wmem_max = 134217728\n"
+                    "net.core.somaxconn = 65535\nnet.ipv4.tcp_fastopen = 3\n"
+                    "vm.swappiness = 10\nfs.file-max = 2097152\n"
+                    "vm.dirty_ratio = 15\nvm.dirty_background_ratio = 5\n")
+        _run("sysctl -p /etc/sysctl.d/99-atlascp.conf 2>/dev/null || true")
+        _run("echo never > /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || true")
+        ok, cores, _ = _run("nproc")
+        workers = int(cores) if ok and cores.isdigit() else 4
+        with open("/etc/nginx/conf.d/atlascp-performance.conf", "w") as f:
+            f.write(f"worker_processes {workers};\nworker_rlimit_nofile 1048576;\n"
+                    f"events {{ worker_connections 65535; use epoll; multi_accept on; }}\n")
+        ok, _, err = _run("nginx -t 2>&1")
+        if ok: _run("nginx -s reload 2>/dev/null || true")
+        _ok("All performance tuning applied: BBR, THP off, Nginx workers, kernel params")
+    elif sub == "benchmark":
+        _info("Running quick benchmark…")
+        ok, out, _ = _run("dd if=/dev/zero of=/tmp/atlascp_bench bs=1M count=512 conv=fdatasync 2>&1 | tail -1")
+        _run("rm -f /tmp/atlascp_bench")
+        print(f"  Disk write: {out}")
+        ok, out, _ = _run("cat /proc/cpuinfo | grep 'model name' | head -1 | cut -d: -f2")
+        print(f"  CPU: {out.strip()}")
+        ok, out, _ = _run("free -h | awk 'NR==2{print $2,$3,$4}'")
+        print(f"  RAM (total/used/free): {out}")
+    else:
+        _err(f"Unknown tune action: {sub}")
+
+
+def cmd_system(args):
+    sub = args.action
+    if sub == "info":
+        checks = [
+            ("Hostname",  "hostname"),
+            ("OS",        "cat /etc/os-release | grep PRETTY_NAME | cut -d= -f2 | tr -d '\"'"),
+            ("Kernel",    "uname -r"),
+            ("Uptime",    "uptime -p"),
+            ("Load",      "cat /proc/loadavg | awk '{print $1,$2,$3}'"),
+            ("CPU cores", "nproc"),
+            ("RAM",       "free -h | awk 'NR==2{print $2\" total,\",$3\" used\"}'"),
+            ("Disk /",    "df -h / | awk 'NR==2{print $2\" total,\",$3\" used,\",$5\" used%\"}'"),
+            ("TCP BBR",   "sysctl net.ipv4.tcp_congestion_control 2>/dev/null | awk '{print $3}'"),
+            ("Nginx",     "nginx -v 2>&1 | head -1"),
+            ("PHP",       "php -v 2>/dev/null | head -1 | awk '{print $1,$2}'"),
+            ("MySQL",     "mysql --version 2>/dev/null | awk '{print $1,$3}' | sed 's/,//'"),
+        ]
+        print(f"\n  {BOLD}AtlasCP System Information{RESET}")
+        print(f"  {'─'*40}")
+        for label, cmd in checks:
+            ok, out, _ = _run(cmd)
+            print(f"  {label:<15} {out if ok and out else 'n/a'}")
+        print()
+    elif sub == "top":
+        _run("top", capture=False)
+    elif sub == "disk":
+        _run("df -h", capture=False)
+    elif sub == "memory":
+        _run("free -h", capture=False)
+    elif sub == "services":
+        ok, out, _ = _run("systemctl list-units --type=service --state=active --no-pager 2>/dev/null | head -30")
+        print(out)
+    elif sub == "reboot":
+        confirm = input("Reboot the server? This will disconnect all sessions. [yes/no]: ")
+        if confirm.lower() == "yes":
+            _require_root()
+            _run("reboot")
+        else:
+            print("Aborted.")
+    else:
+        _err(f"Unknown system action: {sub}")
+
+
+def cmd_log(args):
+    sub = args.action
+    name = args.name or "nginx"
+    log_map = {
+        "nginx": "/var/log/nginx/error.log",
+        "access": "/var/log/nginx/access.log",
+        "mail": "/var/log/mail.log",
+        "postfix": "/var/log/mail.log",
+        "atlascp": "/var/log/atlascp/app.log",
+        "auth": "/var/log/auth.log",
+        "syslog": "/var/log/syslog",
+        "clamav": "/var/log/clamav/clamav.log",
+    }
+    log_file = log_map.get(name, f"/var/log/{name}.log")
+    if sub == "tail":
+        _run(f"tail -f {log_file}", capture=False)
+    elif sub == "show":
+        lines = getattr(args, "lines", 50) or 50
+        ok, out, _ = _run(f"tail -{lines} {log_file} 2>/dev/null")
+        print(out if ok else f"Log not found: {log_file}")
+    elif sub == "errors":
+        ok, out, _ = _run(f"grep -i 'error\\|crit\\|emerg\\|alert' {log_file} 2>/dev/null | tail -50")
+        print(out if ok else "No errors found")
+    else:
+        _err(f"Unknown log action: {sub}")
+
+
+def cmd_queue(args):
+    sub = args.action
+    _require_root()
+    if sub == "list":
+        ok, out, _ = _run("mailq 2>/dev/null || postqueue -p 2>/dev/null")
+        print(out or "  Queue is empty")
+    elif sub == "flush":
+        ok, out, err = _run("postqueue -f 2>&1")
+        if ok: _ok("Mail queue flushed")
+        else: _err(err)
+    elif sub == "delete":
+        if not args.name:
+            confirm = input("Delete ALL queued mail? [yes/no]: ")
+            if confirm.lower() == "yes":
+                ok, _, err = _run("postsuper -d ALL 2>&1")
+                if ok: _ok("All queued mail deleted")
+                else: _err(err)
+        else:
+            ok, _, err = _run(f"postsuper -d {args.name} 2>&1")
+            if ok: _ok(f"Message {args.name} deleted")
+            else: _err(err)
+    elif sub == "retry":
+        if not args.name: _err("Usage: atlascp queue retry <queue-id>"); return
+        ok, _, err = _run(f"postqueue -i {args.name} 2>&1")
+        if ok: _ok(f"Retrying {args.name}")
+        else: _err(err)
+    else:
+        _err(f"Unknown queue action: {sub}")
+
+
+def cmd_php(args):
+    sub = args.action
+    _require_root()
+    if sub == "list-versions":
+        ok, out, _ = _run("ls /etc/php/ 2>/dev/null")
+        for v in out.splitlines(): print(f"  PHP {v}")
+    elif sub == "set-version":
+        if not args.name: _err("Usage: atlascp php set-version <domain> <version>"); return
+        domain = args.name
+        version = getattr(args, "version", "8.2")
+        conf = f"/etc/nginx/sites-available/{domain}"
+        if not os.path.exists(conf): _err(f"Domain {domain} not found"); return
+        import re
+        with open(conf) as f: content = f.read()
+        content = re.sub(r"php\d+\.\d+-fpm", f"php{version}-fpm", content)
+        with open(conf, "w") as f: f.write(content)
+        _run("nginx -s reload 2>/dev/null || true")
+        _ok(f"{domain} → PHP {version}")
+    elif sub == "install-ext":
+        ext = getattr(args, "ext", args.name)
+        version = getattr(args, "version", "8.2")
+        ok, out, err = _run(f"apt-get install -y php{version}-{ext} 2>&1 | tail -3")
+        if ok: _ok(f"PHP {version} extension {ext} installed")
+        else: _err(out + err)
+    else:
+        _err(f"Unknown php action: {sub}")
+
+
+def print_help():
+    print(f"""
+{BOLD}AtlasCP v{VERSION} — Server CLI{RESET}
+
+Usage: atlascp <command> <action> [name] [options]
+
+{CYAN}Commands:{RESET}
+  domain     add|remove|list|info|suspend|unsuspend
+  ssl        issue|wildcard|renew|list|revoke
+  db         create|delete|list
+  account    create|delete|list|suspend|unsuspend|password|info|limits
+  service    start|stop|restart|status
+  backup     create|list
+  ssh        config|sftp-only|restrict|full-access|disable|keys
+  resource   set|get|list|reset
+  tune       apply-all|network|disk|nginx|benchmark
+  system     info|top|disk|memory|services|reboot
+  log        tail|show|errors
+  queue      list|flush|delete|retry
+  php        list-versions|set-version|install-ext
+
+{CYAN}Examples:{RESET}
+  atlascp domain add example.com --owner john
+  atlascp ssl issue example.com
+  atlascp ssl wildcard example.com
+  atlascp account create john --email john@example.com
+  atlascp resource set john --cpu 50 --ram 1024 --disk 10
+  atlascp ssh sftp-only john
+  atlascp ssh restrict john --commands ls,git,php,composer
+  atlascp tune apply-all
+  atlascp service status all
+  atlascp backup create john
+  atlascp queue flush
+  atlascp db create mydb --user myuser
+  atlascp log tail nginx
+  atlascp system info
+
+{CYAN}Environment:{RESET}
+  ATLASCP_TOKEN    API authentication token
+  ATLASCP_API      API base URL (default: http://127.0.0.1:8000/api/v1)
+""")
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print_help()
+        sys.exit(0)
+
+    if sys.argv[1] == "--version":
+        print(f"atlascp v{VERSION}")
+        sys.exit(0)
+
+    parser = argparse.ArgumentParser(prog="atlascp", add_help=False)
+    parser.add_argument("command", nargs="?")
+    parser.add_argument("action", nargs="?")
+    parser.add_argument("name", nargs="?")
+    parser.add_argument("--owner", default=None)
+    parser.add_argument("--email", default=None)
+    parser.add_argument("--package", default=None)
+    parser.add_argument("--version", default=None)
+    parser.add_argument("--chroot", default=None)
+    parser.add_argument("--commands", default=None)
+    parser.add_argument("--user", default=None)
+    parser.add_argument("--password", default=None)
+    parser.add_argument("--cpu", default=None)
+    parser.add_argument("--ram", default=None)
+    parser.add_argument("--disk", default=None)
+    parser.add_argument("--procs", default=None)
+    parser.add_argument("--io-read", default=None, dest="io_read")
+    parser.add_argument("--io-write", default=None, dest="io_write")
+    parser.add_argument("--lines", default=50, type=int)
+    parser.add_argument("--ext", default=None)
+    parser.add_argument("--json", action="store_true")
+
+    args = parser.parse_args()
+
+    dispatch = {
+        "domain": cmd_domain,
+        "ssl": cmd_ssl,
+        "db": cmd_db,
+        "account": cmd_account,
+        "service": cmd_service,
+        "backup": cmd_backup,
+        "ssh": cmd_ssh,
+        "resource": cmd_resource,
+        "tune": cmd_tune,
+        "system": cmd_system,
+        "log": cmd_log,
+        "queue": cmd_queue,
+        "php": cmd_php,
+    }
+
+    fn = dispatch.get(args.command)
+    if fn:
+        try:
+            fn(args)
+        except KeyboardInterrupt:
+            print("\nAborted.")
+        except Exception as e:
+            _err(f"Error: {e}")
+            if os.environ.get("ATLASCP_DEBUG"):
+                import traceback; traceback.print_exc()
+            sys.exit(1)
+    else:
+        _err(f"Unknown command: {args.command}")
+        print_help()
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
