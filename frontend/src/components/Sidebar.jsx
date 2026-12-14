@@ -2,7 +2,7 @@ import { NavLink } from 'react-router-dom'
 import {
   LayoutDashboard, Globe, Mail, Database, FolderOpen,
   Server, Shield, Terminal, Clock, Users, Package, Settings,
-  Lock, Activity, Key, HardDrive, ServerCog
+  Lock, Activity, Key, HardDrive, ServerCog, UserCog
 } from 'lucide-react'
 import clsx from 'clsx'
 import { useAuthStore } from '../store/authStore'
@@ -30,6 +30,7 @@ const userNavItems = [
 const adminNavItems = [
   { section: 'Server (WHM)' },
   { to: '/server',      label: 'Server Manager', icon: ServerCog },
+  { to: '/resellers',   label: 'Resellers',    icon: UserCog },
   { to: '/monitoring',  label: 'Monitoring',   icon: Activity },
 ]
 

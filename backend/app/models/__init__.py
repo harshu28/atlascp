@@ -11,3 +11,4 @@ from app.models.dns_record import DNSRecord
 from app.models.app_install import AppInstall
 from app.models.backup import Backup
 from app.models.ip_block import IPBlock, Redirect
+from app.models.reseller_limits import ResellerLimits

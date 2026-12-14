@@ -73,6 +73,7 @@ from app.routers import (
     openlitespeed, cache_manager,
 )
 from app.routers import server as server_router
+from app.routers import resellers as resellers_router
 
 _routers = [
     auth, domains, dns, email_routes, databases, ssl, ftp, cron,
@@ -88,6 +89,7 @@ _routers = [
     ruby_apps, resource_limits, server_tuning, ssh_advanced,
     openlitespeed, cache_manager,
     server_router,
+    resellers_router,
 ]
 
 for _r in _routers:
