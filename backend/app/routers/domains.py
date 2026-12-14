@@ -18,14 +18,14 @@ router = APIRouter(prefix="/domains", tags=["Domains"])
 
 class DomainCreate(BaseModel):
     domain_name: str
-    php_version: PHPVersion = PHPVersion.php82
-    auto_ssl: bool = True
+    php_version: PHPVersion = PHPVersion.php81
+    auto_ssl: bool = False
 
 
 class SubDomainCreate(BaseModel):
     subdomain: str
-    php_version: PHPVersion = PHPVersion.php82
-    auto_ssl: bool = True
+    php_version: PHPVersion = PHPVersion.php81
+    auto_ssl: bool = False
 
 
 class ParkedDomainCreate(BaseModel):

@@ -22,7 +22,14 @@ def delete_system_user(username: str):
 def create_web_root(domain: str, username: str) -> str:
     path = os.path.join(settings.web_root, domain, "public_html")
     os.makedirs(path, exist_ok=True)
-    _run(["chown", "-R", f"{username}:{username}", os.path.join(settings.web_root, domain)])
+    # Try to chown to the system user; fall back to www-data if the user has no system account
+    import pwd
+    try:
+        pwd.getpwnam(username)
+        owner = f"{username}:{username}"
+    except KeyError:
+        owner = "www-data:www-data"
+    _run(["chown", "-R", owner, os.path.join(settings.web_root, domain)], check=False)
     index = os.path.join(path, "index.html")
     if not os.path.exists(index):
         with open(index, "w") as f:

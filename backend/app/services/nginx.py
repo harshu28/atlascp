@@ -22,25 +22,14 @@ HTTP_TEMPLATE = """\
 server {{
     listen 80;
     server_name {domain} www.{domain};
+    root {doc_root};
+    index index.php index.html index.htm;
 
     # Let's Encrypt webroot challenge
     location ^~ /.well-known/acme-challenge/ {{
         root /var/www/letsencrypt;
         default_type "text/plain";
     }}
-
-    # Redirect all HTTP → HTTPS once SSL is provisioned
-    location / {{
-        return 301 https://$host$request_uri;
-    }}
-}}
-
-# HTTP-only vhost (pre-SSL, serves site until cert is issued)
-server {{
-    listen 8080;
-    server_name {domain} www.{domain};
-    root {doc_root};
-    index index.php index.html index.htm;
 
     access_log /var/log/nginx/{domain}.access.log;
     error_log  /var/log/nginx/{domain}.error.log;

@@ -8,15 +8,15 @@ export default function SecurityPage() {
   const [reason, setReason] = useState('')
   const [tab, setTab] = useState('ip')
 
-  const { data: blockedIPs } = useQuery({ queryKey: ['blocked-ips'], queryFn: () => api.get('/security/ip-blocks').then(r => r.data) })
-  const { data: fail2banStatus } = useQuery({ queryKey: ['fail2ban'], queryFn: () => api.get('/security/fail2ban/status').then(r => r.data) })
+  const { data: blockedIPs } = useQuery({ queryKey: ['blocked-ips'], queryFn: () => api.get('/security/blocked-ips').then(r => r.data) })
+  const { data: fail2banStatus } = useQuery({ queryKey: ['fail2ban'], queryFn: () => api.get('/security/fail2ban').then(r => r.data) })
 
   const blockIP = useMutation({
-    mutationFn: (data) => api.post('/security/ip-blocks', data),
+    mutationFn: (data) => api.post('/security/blocked-ips', data),
     onSuccess: () => { qc.invalidateQueries(['blocked-ips']); setIp(''); setReason('') }
   })
   const unblockIP = useMutation({
-    mutationFn: (id) => api.delete(`/security/ip-blocks/${id}`),
+    mutationFn: (id) => api.delete(`/security/blocked-ips/${id}`),
     onSuccess: () => qc.invalidateQueries(['blocked-ips'])
   })
 

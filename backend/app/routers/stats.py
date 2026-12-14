@@ -9,6 +9,16 @@ from app.services import webalizer_service
 
 router = APIRouter(prefix="/stats", tags=["Web Statistics"])
 
+
+@router.get("/")
+async def list_stats(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    r = await db.execute(select(Domain).where(Domain.user_id == user.id))
+    domains = r.scalars().all()
+    return [{"domain_id": d.id, "domain_name": d.domain_name,
+             "webalizer_url": f"/api/stats/{d.id}/webalizer",
+             "awstats_url": f"/api/stats/{d.id}/awstats"} for d in domains]
+
+
 @router.get("/{domain_id}/webalizer")
 async def webalizer_stats(domain_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     r = await db.execute(select(Domain).where(Domain.id == domain_id, Domain.user_id == user.id))

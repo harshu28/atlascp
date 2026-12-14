@@ -13,7 +13,11 @@ router = APIRouter(prefix="/files", tags=["Files"])
 
 
 def _safe_path(user: User, path: str) -> str:
-    base = os.path.join(settings.web_root)
+    from app.models.user import UserRole
+    # Admin can browse absolute paths; regular users are jailed to web_root
+    if user.role == UserRole.admin and os.path.isabs(path):
+        return os.path.normpath(path)
+    base = settings.web_root
     full = os.path.normpath(os.path.join(base, path.lstrip("/")))
     if not full.startswith(base):
         raise HTTPException(status_code=403, detail="Path not allowed")

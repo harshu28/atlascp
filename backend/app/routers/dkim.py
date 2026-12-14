@@ -11,6 +11,15 @@ from app.config import settings
 
 router = APIRouter(prefix="/dkim", tags=["DKIM / Email Auth"])
 
+
+@router.get("/")
+async def list_dkim(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    r = await db.execute(select(Domain).where(Domain.user_id == user.id))
+    domains = r.scalars().all()
+    return [{"domain_id": d.id, "domain_name": d.domain_name,
+             **dkim_service.get_dkim_status(d.domain_name)} for d in domains]
+
+
 class DKIMSetup(BaseModel):
     domain_id: int
     selector: str = "default"

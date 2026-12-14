@@ -25,13 +25,22 @@ class PasswordChange(BaseModel):
     new_password: str
 
 
+def _safe_user(u: User) -> dict:
+    return {
+        "id": u.id, "username": u.username, "email": u.email,
+        "full_name": u.full_name, "role": u.role, "is_active": u.is_active,
+        "is_suspended": u.is_suspended, "package_id": u.package_id,
+        "created_at": u.created_at,
+    }
+
+
 @router.get("/")
 async def list_accounts(db: AsyncSession = Depends(get_db), admin: User = Depends(require_reseller_or_admin)):
     if admin.role == UserRole.admin:
         result = await db.execute(select(User))
     else:
         result = await db.execute(select(User).where(User.reseller_id == admin.id))
-    return result.scalars().all()
+    return [_safe_user(u) for u in result.scalars().all()]
 
 
 @router.post("/", status_code=201)
@@ -50,7 +59,7 @@ async def create_account(body: AccountCreate, db: AsyncSession = Depends(get_db)
     )
     db.add(user)
     await db.commit()
-    return user
+    return _safe_user(user)
 
 
 @router.post("/{user_id}/suspend")

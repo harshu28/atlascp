@@ -6,7 +6,7 @@ import api from '../api/client'
 export default function Domains() {
   const qc = useQueryClient()
   const [showAdd, setShowAdd] = useState(false)
-  const [form, setForm] = useState({ domain_name: '', php_version: '8.2' })
+  const [form, setForm] = useState({ domain_name: '', php_version: '8.1', auto_ssl: false })
 
   const { data: domains = [], isLoading } = useQuery({
     queryKey: ['domains'],
@@ -15,7 +15,7 @@ export default function Domains() {
 
   const addMutation = useMutation({
     mutationFn: data => api.post('/domains', data),
-    onSuccess: () => { qc.invalidateQueries(['domains']); setShowAdd(false); setForm({ domain_name: '', php_version: '8.2' }) }
+    onSuccess: () => { qc.invalidateQueries(['domains']); setShowAdd(false); setForm({ domain_name: '', php_version: '8.1', auto_ssl: false }) }
   })
 
   const deleteMutation = useMutation({
